@@ -6,6 +6,20 @@ Real-time cricket match centre with AI: live scoreboard, ball feed, run chart, p
 
 **Live:** https://krikbuzz-live-fb7x.onrender.com
 
+<img width="320" height="450" alt="image" src="https://github.com/user-attachments/assets/faa8ff48-683e-46d1-b1cc-a10fd76a98ce" />
+
+<img width="290" height="441" alt="image" src="https://github.com/user-attachments/assets/4049cce0-28e5-4512-8bc1-488d5d6f8460" />
+
+<img width="269" height="416" alt="image" src="https://github.com/user-attachments/assets/810cb65b-75e9-41df-bcd6-da34cd8f6f22" />
+
+<img width="274" height="404" alt="image" src="https://github.com/user-attachments/assets/ecbda032-bc1c-40ea-95f7-5ce90df79b1a" />
+
+<img width="273" height="299" alt="image" src="https://github.com/user-attachments/assets/d83a26a0-9951-4a55-add4-fcb1e1e09252" />
+
+
+
+
+
 ## Test logins
 | Role | Email | Password |
 |---|---|---|
