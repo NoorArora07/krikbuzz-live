@@ -7,10 +7,10 @@ type Client = WebSocket & { matchId?: string; alive?: boolean };
 export function createHub(server: Server, missed: (matchId: string, since: number) => object[]) {
   const wss = new WebSocketServer({ server, path: "/ws", maxPayload: 1024 });
 
-  const send = (ws: Client, msg: object) => {
+  const send = (ws: Client, data: string) => {
     if (ws.readyState !== WebSocket.OPEN) return;
     if (ws.bufferedAmount > 2_000_000) return ws.terminate(); // too slow: it can reconnect and replay
-    ws.send(JSON.stringify(msg));
+    ws.send(data);
   };
 
   wss.on("connection", (ws: Client, req) => {
@@ -22,7 +22,7 @@ export function createHub(server: Server, missed: (matchId: string, since: numbe
     // No await between this replay and the next broadcast (Node is single threaded),
     // so missed balls always arrive before live ones, with no gap and no duplicate.
     const since = params.get("since");
-    if (since !== null) for (const ball of missed(ws.matchId, Number(since) || 0)) send(ws, ball);
+    if (since !== null) for (const ball of missed(ws.matchId, Number(since) || 0)) send(ws, JSON.stringify(ball));
   });
 
   setInterval(() => {
@@ -35,10 +35,11 @@ export function createHub(server: Server, missed: (matchId: string, since: numbe
 
   // tell everyone how many fans are watching this server
   setInterval(() => {
-    for (const ws of wss.clients as Set<Client>) send(ws, { type: "viewers", count: wss.clients.size });
+    for (const ws of wss.clients as Set<Client>) send(ws, JSON.stringify({ type: "viewers", count: wss.clients.size }));
   }, 5_000).unref();
 
   return (matchId: string, msg: object) => {
-    for (const ws of wss.clients as Set<Client>) if (ws.matchId === matchId) send(ws, msg);
+    const data = JSON.stringify(msg); // once per message, not once per fan
+    for (const ws of wss.clients as Set<Client>) if (ws.matchId === matchId) send(ws, data);
   };
 }

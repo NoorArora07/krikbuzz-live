@@ -15,8 +15,15 @@ export const findTeam = (q: string) => TEAMS.findIndex((t) => new RegExp(`\\b${t
 const names = (card: Scorecard) => card.innings.flatMap((i) => [...Object.keys(i.batters), ...Object.keys(i.bowlers)]);
 export const findPlayer = (q: string, card: Scorecard) => names(card).find((n) => new RegExp(`\\b${n}\\b`, "i").test(q)) ?? null;
 
+// "how many runs did Kohli score" must not be answered with the team total
+const GENERIC = new Set("the a an this that these each both all any our their they we it what who how there team teams match game innings chase over overs ball balls last current first second top most highest best side far".split(" "));
+export const namesStranger = (q: string) =>
+  [...q.toLowerCase().matchAll(/\b(?:did|has|does|by|of|for|about)\s+([a-z]+)|\b([a-z]+)['’]s\b/g)]
+    .some((m) => { const w = m[1] ?? m[2]; return !GENERIC.has(w) && findTeam(w) < 0; });
+
 export function matchIntent(q: string, card: Scorecard): Intent | null {
   if (findPlayer(q, card)) return /run|scor|wicket|figure|ball|six|four|how|stat|bowl|bat|strike|econom|out\b/i.test(q) ? "player" : null;
+  if (namesStranger(q)) return null;
   if (/strike ?rate|econom|average/i.test(q)) return null; // needs a player's name
   if (/(top|highest|most).*(scor|runs)|best bat/i.test(q)) return "top_scorer";
   if (/(top|most|highest|best).*(wicket|bowl)/i.test(q)) return "top_wicket_taker";

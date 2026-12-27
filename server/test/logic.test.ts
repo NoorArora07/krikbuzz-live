@@ -74,3 +74,9 @@ test("disguised abuse is caught", () => {
   assert.ok(hasBlockedWord("sh1t shot"));
   assert.equal(hasBlockedWord("a 6 4 1 over, class"), false);
 });
+
+test("a question about an unknown player is refused, not answered with team figures", async () => {
+  const { namesStranger } = await import("../src/ask.js");
+  for (const q of ["How many runs did Kohli score?", "What is Dhoni's score?"]) assert.ok(namesStranger(q), q);
+  for (const q of ["What's the score?", "Who is the top scorer?", "score of Mumbai", "runs in the last over"]) assert.ok(!namesStranger(q), q);
+});

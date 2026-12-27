@@ -17,7 +17,7 @@ export function useLive() {
   const lastSeq = useRef<number | null>(null);
 
   useEffect(() => {
-    let ws: WebSocket | undefined, retry: number | undefined, clear: number | undefined, pending: number | undefined, stopped = false;
+    let ws: WebSocket | undefined, retry: number | undefined, clear: number | undefined, pending: number | undefined, quiet: number | undefined, stopped = false;
     const apply = (s: State) => setState((old) => (old && s.seq < old.seq ? old : s));
     const refresh = () => api<State>("/matches/demo/state").then((s) => { apply(s); setError(""); return s; });
     // several messages can arrive together on replay: fetch once for all of them
@@ -39,19 +39,38 @@ export function useLive() {
       if (stopped) return;
       const proto = location.protocol === "https:" ? "wss" : "ws";
       ws = new WebSocket(`${proto}://${location.host}/ws?matchId=demo&since=${lastSeq.current}`);
-      ws.onopen = () => setOnline(true);
-      ws.onclose = () => { setOnline(false); if (!stopped) retry = window.setTimeout(connect, 1500); };
-      ws.onmessage = (e) => {
+      const socket = ws;
+      const lost = () => {
+        socket.onclose = socket.onmessage = null;
+        socket.close();
+        clearTimeout(quiet);
+        setOnline(false);
+        if (!stopped) retry = window.setTimeout(connect, 1500);
+      };
+      // a dropped mobile network can leave a socket "open" for minutes: balls come every few seconds, so silence means dead
+      const watch = () => { clearTimeout(quiet); quiet = window.setTimeout(lost, 10_000); };
+      watch();
+      socket.onopen = () => setOnline(true);
+      socket.onclose = lost;
+      socket.onmessage = (e) => {
+        watch();
         const m = JSON.parse(e.data);
         if (m.type === "ball") {
           if (m.seq <= (lastSeq.current ?? 0)) return;
+          const next = m.seq === (lastSeq.current ?? 0) + 1;
           lastSeq.current = m.seq;
           if (m.wicket || m.runsBat === 6) {
             setFlash(m);
             clearTimeout(clear);
             clear = window.setTimeout(() => setFlash(null), 2000);
           }
-          refreshSoon();
+          if (!next || !m.live || m.index === 0) refreshSoon();
+          else setState((s) => {
+            if (!s || s.seq >= m.seq) return s;
+            const innings = s.scorecard.innings.map((x, i) => (i === m.innings - 1 ? m.live.inn : x));
+            return { ...s, seq: m.seq, openOvers: m.live.openOvers, recent: [m, ...s.recent].slice(0, 60),
+              scorecard: { current: m.innings, target: m.live.target, innings } };
+          });
         } else if (m.type === "commentary") {
           setState((s) => s && { ...s, recent: s.recent.map((b) => (b.seq === m.seq ? { ...b, commentary: m.text, ai: true } : b)) });
         } else if (m.type === "summary") refreshSoon();
@@ -61,7 +80,7 @@ export function useLive() {
       };
     }
     connect();
-    return () => { stopped = true; clearTimeout(retry); clearTimeout(clear); clearTimeout(pending); ws?.close(); };
+    return () => { stopped = true; clearTimeout(retry); clearTimeout(clear); clearTimeout(pending); clearTimeout(quiet); ws?.close(); };
   }, []);
 
   return { state, chat, leaders, online, viewers, flash, scored, error };

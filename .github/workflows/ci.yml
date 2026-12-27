@@ -11,3 +11,24 @@ jobs:
         working-directory: server
       - run: npm ci && npm run build
         working-directory: client
+  contract:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: pg }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:pg@localhost:5432/postgres
+      JWT_SECRET: ci-only-secret-that-is-at-least-32-chars
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - working-directory: server
+        run: |
+          npm ci
+          npm start &
+          timeout 30 sh -c 'until curl -sf localhost:3000/api/health; do sleep 1; done'
+          npm run contract

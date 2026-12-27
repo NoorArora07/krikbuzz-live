@@ -6,7 +6,7 @@ import { z } from "zod";
 import { db } from "./db.js";
 import { llm } from "./ai.js";
 import { hasBlockedWord, rateLimiter, scorecard } from "./logic.js";
-import { answer, INTENTS, isOutOfScope, matchIntent, REFUSAL, type Intent } from "./ask.js";
+import { answer, INTENTS, isOutOfScope, matchIntent, namesStranger, findPlayer, REFUSAL, type Intent } from "./ask.js";
 import * as match from "./match.js";
 import { isPushEndpoint, pushKey } from "./push.js";
 
@@ -179,7 +179,7 @@ export function createApp(broadcast: (matchId: string, msg: object) => void) {
     if (!body.success) return void res.status(400).json({ error: "Ask a short question" });
     if (!askLimit(String((req as Authed).user.id))) return void res.status(429).json({ error: "Too many questions, wait a minute" });
     const q = body.data.question;
-    if (isOutOfScope(q)) return void res.json({ answer: REFUSAL });
+    if (isOutOfScope(q) || (namesStranger(q) && !findPlayer(q, match.state().scorecard))) return void res.json({ answer: REFUSAL });
     const card = () => match.state().scorecard;
     let intent: Intent | null = matchIntent(q, card());
     if (!intent) {

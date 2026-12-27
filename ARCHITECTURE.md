@@ -4,8 +4,19 @@
 Browser ──HTTP──► Express API ──► Postgres
    ▲                  │
    └────WebSocket─────┤◄── simulator (one ball every 2.5 s)
-                      └──► LLM (Groq)
+                      └──► LLM (Groq, then Gemini)
 ```
+
+## Data model
+| Table | Key fields |
+|---|---|
+| users | id, email (unique), password_hash, name, role, token_version |
+| matches | id, team_a, team_b, status |
+| balls | (match_id, seq) primary key, game, innings, over_no, ball_no, batter, bowler, runs, extras, wicket, commentary |
+| predictions | user_id, match_id, game, innings, over_no (unique together), bucket, points |
+| chat_messages | id, match_id, user_id, text, created_at |
+| ai_cache | key, text |
+| push_subscriptions | endpoint, user_id, data |
 
 ## Reconnect and replay
 Every ball has an increasing `seq` and is saved before it is broadcast. Recent balls are also held in memory.

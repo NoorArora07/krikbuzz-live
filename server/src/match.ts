@@ -82,7 +82,14 @@ async function scoreOver(game: number, innings: number, over: number) {
     `update predictions set points = case bucket when '0-5' then $5::int when '6-10' then $6::int else $7::int end
      where match_id=$1 and game=$2 and innings=$3 and over_no=$4 and points is null`,
     [MATCH, game, innings, over, ...points]);
-  if (rowCount) publish({ type: "leaderboard", innings, over, runs, bucket: actual });
+  // overs that will never be bowled (innings ended early) score nothing
+  let voided = 0;
+  if (isInningsOver(balls, innings)) {
+    const last = Math.max(...balls.filter((b) => b.innings === innings).map((b) => b.over));
+    voided = (await db.query("update predictions set points=0 where match_id=$1 and game=$2 and innings=$3 and over_no>$4 and points is null",
+      [MATCH, game, innings, last])).rowCount ?? 0;
+  }
+  if (rowCount || voided) publish({ type: "leaderboard", innings, over, runs, bucket: actual });
 }
 
 // after a restart, score any over that finished but was not scored
@@ -123,7 +130,7 @@ export const nextBall = () => {
 };
 
 // keeps this server's memory in step, whichever server bowled the ball
-function remember(msg: Message) {
+function remember({ live: _, ...msg }: Message & { live?: unknown }) {
   if (msg.seq <= (history.at(-1)?.seq ?? 0)) return;
   history.push(msg);
   if (msg.index === 0) history = history.filter((b) => b.game > msg.game - KEEP_GAMES);
@@ -147,7 +154,9 @@ async function bowl() {
   const msg = toMessage(ball);
   history.pop();
   remember(msg);
-  publish(msg);
+  // live fans get the new figures with the ball, so nobody has to refetch
+  const s = state();
+  publish({ ...msg, live: { inn: s.scorecard.innings[d.innings - 1], target: s.scorecard.target, openOvers: s.openOvers } });
 
   // follow-up work must not stop the ball feed
   scoreOver(game, d.innings, d.over).catch((e) => console.error("scoring:", e.message));

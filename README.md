@@ -2,7 +2,31 @@
 
 Real-time cricket match centre with AI: live scoreboard, ball feed, run chart, predictions, leaderboard, moderated fan chat, "Ask the match" (text and voice), AI commentary and innings summaries, wicket alerts and an offline scorecard.
 
-**Stack:** React + Vite, Node + Express + ws (TypeScript), Postgres (Supabase), Groq, Render.
+**Stack:** React + Vite, Node + Express + ws (TypeScript), Postgres (Supabase), Groq with Gemini fallback, Render.
+
+**Live:** https://krikbuzz-live-fb7x.onrender.com
+
+## Test logins
+| Role | Email | Password |
+|---|---|---|
+| Admin | admin@example.com | 123456 |
+| Fan | fan@example.com | tryabc |
+
+## Feature status
+| Feature | Status |
+|---|---|
+| M1 auth and roles, M2 live feed, M3 realtime and replay | Done |
+| M4 predictions and leaderboard, M5 moderated chat | Done |
+| M6 AI commentary and Ask, M7 mobile UI and accessibility basics | Done |
+| G1 Redis scale-out | Built, not yet verified on two instances |
+| G2 innings summary | Done |
+| Push alerts, offline scorecard, voice Ask | Built |
+
+## AI usage log
+| Tool | Used for |
+|---|---|
+| Claude | Review against the brief; sending scores with each ball; reconnect on silent sockets; serialise-once fan-out; unknown-player refusal; voiding unbowled picks; CI contract job; README sections |
+| Groq | Commentary, moderation, question classification, summary intro |
 
 ## Run locally
 1. `cp server/.env.example server/.env` and fill it in
