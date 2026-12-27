@@ -105,6 +105,48 @@ export function buildScript(seed = 7): Delivery[] {
   return script;
 }
 
+export function isInningsOver(balls: Delivery[], innings: number) {
+  if (balls.some((b) => b.innings > innings)) return true;
+  const card = scorecard(balls);
+  const c = card.innings[innings - 1];
+  return c.wickets >= 10 || c.legal >= 120 || (innings === 2 && c.runs > card.innings[0].runs);
+}
+
+export type Window = { game: number; innings: number; over: number };
+
+// Which overs can be predicted right now. An over closes as soon as its first ball is bowled.
+export function openWindows(balls: Delivery[], game: number): Window[] {
+  const last = balls.at(-1);
+  if (!last) return [{ game, innings: 1, over: 1 }];
+  const open: Window[] = [];
+  const over = isInningsOver(balls, last.innings);
+  if (last.over < 20 && !over) open.push({ game, innings: last.innings, over: last.over + 1 });
+  if (last.innings === 1) {
+    const { wickets } = scorecard(balls).innings[0];
+    if (last.over >= 18 || wickets >= 7 || over) open.push({ game, innings: 2, over: 1 });
+  } else {
+    // the chase can end on any ball, so the next match's first over is open throughout it
+    open.push({ game: game + 1, innings: 1, over: 1 });
+  }
+  return open;
+}
+
+export function result(balls: Delivery[], teams: string[]) {
+  const [a, b] = scorecard(balls).innings;
+  if (a.runs === b.runs) return "Match tied";
+  const by = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+  return b.runs > a.runs ? `${teams[1]} won by ${by(10 - b.wickets, "wicket")}` : `${teams[0]} won by ${by(a.runs - b.runs, "run")}`;
+}
+
+// Reject AI lines that contain digits or claim something the ball data does not show
+export function isGroundedLine(line: string, d: Delivery) {
+  if (/\d/.test(line) || line.length > 160) return false;
+  if (!d.wicket && /\b(out|wicket|caught|lbw|dismissed)\b/i.test(line)) return false;
+  if (d.runsBat !== 6 && /\b(six|maximum)\b/i.test(line)) return false;
+  if (d.runsBat !== 4 && /\b(four|boundary)\b/i.test(line)) return false;
+  return true;
+}
+
 export function templateLine(d: Delivery) {
   const who = `${d.bowler} to ${d.batter}`;
   if (d.wicket) return `${who}: OUT, ${d.wicket}!`;
@@ -115,7 +157,12 @@ export function templateLine(d: Delivery) {
 }
 
 const BLOCKED = /\b(fuck\w*|shit\w*|bitch\w*|asshole|bastard|cunt|slut|whore|chutiya\w*|madarchod|bhenchod|bh?osdi?ke?|gandu|randi|kill yourself)\b/i;
-export const hasBlockedWord = (text: string) => BLOCKED.test(text);
+// also catches f.u.c.k and sh1t style spellings
+export function hasBlockedWord(text: string) {
+  const plain = text.toLowerCase().replace(/[@4]/g, "a").replace(/[1!]/g, "i").replace(/0/g, "o").replace(/[$5]/g, "s").replace(/3/g, "e");
+  const joined = plain.replace(/\b(?:\w[.\-_*\s]){2,}\w\b/g, (m) => m.replace(/[^a-z]/g, ""));
+  return BLOCKED.test(plain) || BLOCKED.test(joined);
+}
 
 // Sliding window: at most `max` hits per `windowMs` for each key
 export function rateLimiter(max: number, windowMs: number) {
@@ -128,3 +175,5 @@ export function rateLimiter(max: number, windowMs: number) {
     return ok;
   };
 }
+
+export const TEAMS = ["Mumbai", "Chennai"];

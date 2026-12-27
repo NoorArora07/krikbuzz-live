@@ -8,23 +8,24 @@ import { llm } from "./ai.js";
 import { hasBlockedWord, rateLimiter, scorecard } from "./logic.js";
 import { answer, INTENTS, isOutOfScope, matchIntent, REFUSAL, type Intent } from "./ask.js";
 import * as match from "./match.js";
+import { isPushEndpoint, pushKey } from "./push.js";
 
 const SECRET = process.env.JWT_SECRET ?? "";
 if (SECRET.length < 32) throw new Error("JWT_SECRET must be at least 32 characters");
 
-type User = { id: number; email: string; name: string; role: "fan" | "admin" };
+type User = { id: number; email: string; name: string; role: "fan" | "admin"; token_version: number };
 type Authed = Request & { user: User };
 
 const issue = (u: User) => ({
-  token: jwt.sign({ id: u.id }, SECRET, { expiresIn: "7d" }),
+  token: jwt.sign({ id: u.id, v: u.token_version }, SECRET, { expiresIn: "7d" }),
   user: { id: u.id, email: u.email, name: u.name, role: u.role },
 });
 
 // The role is read from the database on each request, never trusted from the client
 async function auth(req: Request, res: Response, next: NextFunction) {
   try {
-    const { id } = jwt.verify((req.headers.authorization ?? "").replace("Bearer ", ""), SECRET) as { id: number };
-    const { rows } = await db.query("select id,email,name,role from users where id=$1", [id]);
+    const { id, v } = jwt.verify((req.headers.authorization ?? "").replace("Bearer ", ""), SECRET) as { id: number; v: number };
+    const { rows } = await db.query("select id,email,name,role,token_version from users where id=$1 and token_version=$2", [id, v]);
     if (!rows[0]) throw new Error("no user");
     (req as Authed).user = rows[0];
     next();
@@ -49,6 +50,14 @@ export async function ensureAdmin() {
 export function createApp(broadcast: (matchId: string, msg: object) => void) {
   const app = express();
   app.set("trust proxy", 1);
+  app.disable("x-powered-by");
+  app.use((_req, res, next) => {
+    res.set({
+      "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+      "Content-Security-Policy": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:",
+    });
+    next();
+  });
   app.use(express.json({ limit: "5kb" }));
 
   const authLimit = rateLimiter(60, 60_000);
@@ -66,7 +75,7 @@ export function createApp(broadcast: (matchId: string, msg: object) => void) {
     const { email, password, name } = body.data;
     if (hasBlockedWord(name)) return void res.status(422).json({ error: "Choose another name" });
     const { rows } = await db.query(
-      "insert into users (email,password_hash,name) values ($1,$2,$3) on conflict (email) do nothing returning id,email,name,role",
+      "insert into users (email,password_hash,name) values ($1,$2,$3) on conflict (email) do nothing returning id,email,name,role,token_version",
       [email, await bcrypt.hash(password, 10), name]);
     if (!rows[0]) return void res.status(409).json({ error: "That email is already registered" });
     res.status(201).json(issue(rows[0]));
@@ -80,6 +89,21 @@ export function createApp(broadcast: (matchId: string, msg: object) => void) {
     res.json(issue(rows[0]));
   });
 
+  // logging out makes every earlier token for this user invalid
+  app.post("/api/auth/logout", auth, async (req, res) => {
+    await db.query("update users set token_version = token_version + 1 where id=$1", [(req as Authed).user.id]);
+    res.json({ ok: true });
+  });
+  app.get("/api/ai-status", (_req, res) => { res.json(match.aiStatus()); });
+  app.get("/api/push/key", (_req, res) => { res.json({ key: pushKey() }); });
+  app.post("/api/push/subscribe", auth, async (req, res) => {
+    const body = z.object({ endpoint: z.string().max(1000), keys: z.object({ p256dh: z.string().max(200), auth: z.string().max(100) }) }).safeParse(req.body);
+    if (!body.success || !isPushEndpoint(body.data.endpoint)) return void res.status(400).json({ error: "Invalid subscription" });
+    await db.query("insert into push_subscriptions (endpoint,user_id,data) values ($1,$2,$3) on conflict (endpoint) do update set user_id=$2, data=$3",
+      [body.data.endpoint, (req as Authed).user.id, body.data]);
+    res.status(201).json({ ok: true });
+  });
+
   app.get("/api/matches", async (_req, res) => {
     res.json({ matches: (await db.query("select * from matches")).rows });
   });
@@ -91,21 +115,28 @@ export function createApp(broadcast: (matchId: string, msg: object) => void) {
     res.json({ balls: match.ballsSince(Number(req.query.since) || 0) });
   });
   app.get("/api/matches/:id/state", (_req, res) => {
-    res.json({ ...match.state(), openOvers: match.openOvers() });
+    res.json(match.state());
   });
 
   app.post("/api/matches/:id/predictions", auth, async (req, res) => {
     const body = z.object({ innings: z.number().int().min(1).max(2), over: z.number().int().min(1).max(20), bucket: z.enum(["0-5", "6-10", "11+"]) }).safeParse(req.body);
     if (!body.success) return void res.status(400).json({ error: "Send innings, over and bucket" });
     const { innings, over, bucket } = body.data;
-    if (!match.openOvers().some((o) => o.innings === innings && o.over === over))
-      return void res.status(409).json({ error: "Predictions for that over are locked or not open yet" });
+    const open = match.openOvers().find((o) => o.innings === innings && o.over === over);
+    if (!open) return void res.status(409).json({ error: "Predictions for that over are locked or not open yet" });
     const { rows } = await db.query(
       `insert into predictions (user_id,match_id,game,innings,over_no,bucket) values ($1,$2,$3,$4,$5,$6)
        on conflict do nothing returning id`,
-      [(req as Authed).user.id, match.MATCH, match.currentGame(), innings, over, bucket]);
+      [(req as Authed).user.id, match.MATCH, open.game, innings, over, bucket]);
     if (!rows[0]) return void res.status(409).json({ error: "You already predicted this over" });
     res.status(201).json({ prediction: { innings, over, bucket } });
+  });
+
+  app.get("/api/matches/:id/predictions/me", auth, async (req, res) => {
+    const { rows } = await db.query(
+      `select game, innings, over_no as over, bucket, points from predictions
+       where match_id=$1 and user_id=$2 order by id desc limit 10`, [match.MATCH, (req as Authed).user.id]);
+    res.json({ predictions: rows });
   });
 
   app.get("/api/matches/:id/leaderboard", async (_req, res) => {

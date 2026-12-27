@@ -31,7 +31,12 @@ export function createHub(server: Server, missed: (matchId: string, since: numbe
       ws.alive = false;
       ws.ping();
     }
-  }, 30_000);
+  }, 30_000).unref();
+
+  // tell everyone how many fans are watching this server
+  setInterval(() => {
+    for (const ws of wss.clients as Set<Client>) send(ws, { type: "viewers", count: wss.clients.size });
+  }, 5_000).unref();
 
   return (matchId: string, msg: object) => {
     for (const ws of wss.clients as Set<Client>) if (ws.matchId === matchId) send(ws, msg);

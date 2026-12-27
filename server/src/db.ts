@@ -35,6 +35,9 @@ export async function migrate() {
       user_id int not null references users(id), text text not null,
       created_at timestamptz not null default now());
     create table if not exists ai_cache (key text primary key, text text not null);
+    create table if not exists push_subscriptions (endpoint text primary key, user_id int not null references users(id), data jsonb not null);
+    alter table users add column if not exists token_version int not null default 0;
+    alter table push_subscriptions enable row level security;
     alter table users enable row level security;
     alter table matches enable row level security;
     alter table balls enable row level security;

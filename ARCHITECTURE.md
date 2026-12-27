@@ -26,8 +26,17 @@ rate limits on auth, chat and ask. The admin account comes from environment vari
 ## Moderation
 Word filter first, then the LLM. If the LLM is unavailable, only the word filter applies.
 
+## Several servers
+With `REDIS_URL` set, every message is published to Redis and each server forwards it to its own clients and copies balls into memory.
+A 10 second lease picks the one server that runs the simulator; if it dies, another takes over and reloads from the database.
+The database primary key on (match, seq) stops two servers storing the same ball.
+Pub/sub does not redeliver: a server that loses Redis briefly would miss messages, so Redis Streams would be the next step.
+
+## Predictions
+An over is open only before its first ball. The server decides this from stored balls, and a unique constraint stops double picks.
+Over 1 of the next match opens during the chase. Unscored finished overs are scored again after a restart.
+
 ## At 100,000 fans
-The single server breaks first: open sockets, memory and the cost of sending each ball 100,000 times.
-Next steps: several WebSocket servers subscribed to Redis pub/sub, one separate simulator, replay served from
-Redis, a CDN for the web app, and cached leaderboard and state responses (each client currently refetches state on every ball).
-The in-memory rate limits and prediction lock would also need to move to shared storage.
+One server breaks first: open sockets, memory and sending each ball 100,000 times. Add WebSocket servers behind a load balancer
+using the Redis mode above. Then: every client refetching state on each ball (send it in the ball message or cache it at a CDN),
+leaderboard queries, and in-memory rate limits, which should move to Redis. Push alerts would need a job queue.

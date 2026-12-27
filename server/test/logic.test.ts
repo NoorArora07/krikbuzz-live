@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { bucketFor, buildScript, hasBlockedWord, isLegal, pointsFor, rateLimiter, scorecard } from "../src/logic.js";
+import { bucketFor, buildScript, hasBlockedWord, isGroundedLine, openWindows, isLegal, pointsFor, rateLimiter, scorecard } from "../src/logic.js";
 import { answer, isOutOfScope, matchIntent } from "../src/ask.js";
 
 test("buckets and points", () => {
@@ -44,4 +44,33 @@ test("answers come from the data and unknowns are refused", () => {
   assert.match(answer("top_scorer", "", card, null), new RegExp(`${top[0]}.*${top[1].runs}`));
   assert.ok(isOutOfScope("who will win?"));
   assert.equal(matchIntent("what is the capital of France", card), null);
+});
+
+test("prediction windows: the over being played is locked", () => {
+  const script = buildScript();
+  const open = openWindows(script.slice(0, 1), 1);
+  assert.deepEqual(open, [{ game: 1, innings: 1, over: 2 }]);
+  const chase = openWindows(script.slice(0, script.findIndex((b) => b.innings === 2) + 1), 1);
+  assert.ok(chase.some((w) => w.game === 2 && w.innings === 1 && w.over === 1));
+});
+
+test("answers respect the team named", () => {
+  const card = scorecard(buildScript());
+  for (const [i, team] of ["Mumbai", "Chennai"].entries()) {
+    const top = Object.entries(card.innings[i].batters).sort((a, b) => b[1].runs - a[1].runs)[0];
+    assert.match(answer("top_scorer", `top scorer for ${team}`, card, null), new RegExp(`^${top[0]} .*${top[1].runs}`));
+  }
+  assert.match(answer("player", "Rohan strike rate", card, null), /strike rate \d/);
+});
+
+test("ungrounded commentary is rejected", () => {
+  const dot = { ...buildScript()[0], runsBat: 0, wicket: null, extras: 0, extraType: null };
+  assert.ok(isGroundedLine("Tidy delivery, no run.", dot));
+  for (const bad of ["Huge six!", "He is out!", "That is 50 up"]) assert.equal(isGroundedLine(bad, dot), false);
+});
+
+test("disguised abuse is caught", () => {
+  assert.ok(hasBlockedWord("f.u.c.k this"));
+  assert.ok(hasBlockedWord("sh1t shot"));
+  assert.equal(hasBlockedWord("a 6 4 1 over, class"), false);
 });

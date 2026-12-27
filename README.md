@@ -1,6 +1,6 @@
 # Krikbuzz Live
 
-Real-time cricket match centre with AI: live scoreboard, ball feed, predictions, leaderboard, moderated fan chat and "Ask the match".
+Real-time cricket match centre with AI: live scoreboard, ball feed, run chart, predictions, leaderboard, moderated fan chat, "Ask the match" (text and voice), AI commentary and innings summaries, wicket alerts and an offline scorecard.
 
 **Stack:** React + Vite, Node + Express + ws (TypeScript), Postgres (Supabase), Groq with Gemini fallback, Render.
 
@@ -10,7 +10,7 @@ Real-time cricket match centre with AI: live scoreboard, ball feed, predictions,
 3. In a second terminal: `cd client && npm install && npm run dev`
 
 ## Test
-- `npm test`: unit tests
+- `npm test`: unit tests and a WebSocket replay test (also run by GitHub Actions)
 - `npm run contract -- <url>`: API contract against a running server
 - `npm run load -- <url>`: 50 WebSocket clients and reconnect replay
 
@@ -23,13 +23,20 @@ Real-time cricket match centre with AI: live scoreboard, ball feed, predictions,
 | POST | /api/auth/signup, /api/auth/login | none |
 | GET | /api/matches/:id/balls?since=, /state, /leaderboard, /chat | none |
 | POST | /api/matches/:id/predictions, /chat, /ask | fan |
+| GET | /api/matches/:id/predictions/me | fan |
+| POST | /api/auth/logout, /api/push/subscribe | fan |
+| GET | /api/ai-status, /api/push/key | none |
 | POST | /api/matches/:id/simulate | admin |
 | WS | /ws?matchId=demo&since= | none |
 
 ## Choices made
-- Overs are numbered from 1 in the API. Only the next over is open for predictions.
+- Overs are numbered from 1 in the API. Only upcoming overs that are about to start can be predicted. During a chase, `innings 1, over 1` means the next match.
 - A "next" bucket means a neighbouring one (3 points).
 - The last 3 demo loops are kept, so replay covers those.
+- The demo is a simulated match that repeats, with made-up scores.
 
-## Not done
-Redis scale-out (G1) and push notifications.
+## Scaling out
+Set `REDIS_URL` on every server. They share all messages through Redis pub/sub, and one of them holds a lease and runs the simulator.
+
+## Limits
+Rate limits are kept per server. Voice input needs a browser with speech recognition. On iPhone, alerts need the app added to the home screen.

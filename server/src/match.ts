@@ -1,68 +1,94 @@
 // The live demo match: simulator, stored state, scoring and AI text.
 import { db } from "./db.js";
 import { llm } from "./ai.js";
-import { BUCKETS, bucketFor, buildScript, isOverComplete, pointsFor, scorecard, templateLine, type Ball, type Bucket } from "./logic.js";
+import { createBus, instanceId, type Envelope } from "./bus.js";
+import { notifyWicket } from "./push.js";
+import {
+  BUCKETS, TEAMS, bucketFor, buildScript, isGroundedLine, isInningsOver, isOverComplete, openWindows,
+  pointsFor, result, scorecard, templateLine, type Ball, type Bucket,
+} from "./logic.js";
 
 export const MATCH = "demo";
 const KEEP_GAMES = 3; // older loops are deleted so the free database never fills up
 const script = buildScript();
-let history: Ball[] = [];
 const cache = new Map<string, string>();
-let publish: (msg: object) => void = () => {};
+let history: Ball[] = [];
+let messages: Message[] = [];
+let leader = false;
+let bus: ReturnType<typeof createBus>;
 
 const gameBalls = () => history.filter((b) => b.game === history.at(-1)?.game);
-const toMessage = (b: Ball) => {
-  const upTo = history.filter((x) => x.game === b.game && x.seq <= b.seq);
-  const card = scorecard(upTo);
+export const currentGame = () => history.at(-1)?.game ?? 1;
+const publish = (msg: object) => bus.publish(MATCH, msg);
+
+// built once when a ball is stored, so replay costs almost nothing
+function toMessage(b: Ball) {
+  const card = scorecard(history.filter((x) => x.game === b.game && x.seq <= b.seq));
   const { batters, bowlers, overRuns, ...score } = card.innings[b.innings - 1];
-  return { type: "ball", matchId: MATCH, ...b, runs: b.runsBat + b.extras, score: { ...score, target: card.target } };
-};
+  const index = history.filter((x) => x.game === b.game && x.seq < b.seq).length;
+  return { type: "ball" as const, matchId: MATCH, ...b, index, ai: cache.get(`ball:${index}`) === b.commentary, runs: b.runsBat + b.extras, score: { ...score, target: card.target } };
+}
+type Message = ReturnType<typeof toMessage>;
 
-// messages are built once, when a ball is stored, so replay costs almost nothing
-let messages: ReturnType<typeof toMessage>[] = [];
 export const ballsSince = (since: number) => messages.filter((m) => m.seq > since);
+export const openOvers = () => openWindows(gameBalls(), currentGame());
 
-export function state() {
+// summaries and result of the previous loop stay visible while the next one starts
+function recap(game: number) {
+  const balls = history.filter((b) => b.game === game);
+  if (!balls.length) return null;
+  return { game, result: result(balls, TEAMS), summaries: [1, 2].map((n) => cache.get(`summary:${n}`)).filter(Boolean) };
+}
+
+let memo: { seq: number; value: ReturnType<typeof build> } | null = null;
+function build() {
   const balls = gameBalls();
   const last = balls.at(-1);
-  const summaries = [1, 2].map((n) => cache.get(`summary:${n}`)).filter((_, i) => last && (last.innings > i + 1 || isInningsOver(balls, i + 1)));
-  return { matchId: MATCH, game: last?.game ?? 1, gameStartSeq: balls[0]?.seq ?? 1, scorecard: scorecard(balls), summaries };
+  const finished = !!last && isInningsOver(balls, 2) && last.innings === 2;
+  return {
+    matchId: MATCH, teams: TEAMS, game: currentGame(), seq: last?.seq ?? 0, gameStartSeq: balls[0]?.seq ?? 1,
+    scorecard: scorecard(balls),
+    result: finished ? result(balls, TEAMS) : null,
+    summaries: [1, 2].filter((n) => last && isInningsOver(balls, n)).map((n) => cache.get(`summary:${n}`)).filter(Boolean),
+    previous: recap(currentGame() - 1),
+    recent: messages.filter((m) => m.game === currentGame()).slice(-60).reverse(),
+    openOvers: openOvers(),
+  };
+}
+// computed once per ball, however many fans ask
+export function state() {
+  const seq = history.at(-1)?.seq ?? 0;
+  if (memo?.seq !== seq) memo = { seq, value: build() };
+  return memo.value;
 }
 
 export function lastWicketText() {
   const b = gameBalls().findLast((x) => x.wicket);
-  return b ? `${b.playerOut} was out ${b.wicket}, bowling by ${b.bowler}, in over ${b.over} of innings ${b.innings}.` : null;
+  return b ? `${b.playerOut} was out ${b.wicket} (bowler ${b.bowler}) in over ${b.over} of ${TEAMS[b.innings - 1]}'s innings.` : null;
 }
 
-// The only over fans may predict is the one after the over being played
-export function openOvers() {
-  const last = gameBalls().at(-1);
-  if (!last) return [];
-  const open: { innings: number; over: number }[] = [];
-  if (last.over < 20 && !isInningsOver(gameBalls(), last.innings)) open.push({ innings: last.innings, over: last.over + 1 });
-  if (last.innings === 1 && (last.over >= 20 || isInningsOver(gameBalls(), 1) || scorecard(gameBalls()).innings[0].wickets >= 9)) open.push({ innings: 2, over: 1 });
-  return open;
-}
-export const currentGame = () => history.at(-1)?.game ?? 1;
-
-function isInningsOver(balls: Ball[], innings: number) {
-  if (balls.some((b) => b.innings > innings)) return true;
-  const card = scorecard(balls);
-  const c = card.innings[innings - 1];
-  return c.wickets >= 10 || c.legal >= 120 || (innings === 2 && c.runs > card.innings[0].runs);
+export function aiStatus() {
+  const ready = script.filter((_, i) => cache.has(`ball:${i}`)).length;
+  return { keyConfigured: !!(process.env.GROQ_API_KEY || process.env.GEMINI_API_KEY), commentaryReady: ready, commentaryTotal: script.length };
 }
 
-async function scoreOver(ball: Ball) {
-  const balls = gameBalls();
-  if (!isOverComplete(balls, ball.innings, ball.over)) return;
-  const runs = scorecard(balls).innings[ball.innings - 1].overRuns[ball.over] ?? 0;
+async function scoreOver(game: number, innings: number, over: number) {
+  const balls = history.filter((b) => b.game === game);
+  if (!isOverComplete(balls, innings, over)) return;
+  const runs = scorecard(balls).innings[innings - 1].overRuns[over] ?? 0;
   const actual = bucketFor(runs);
   const points = BUCKETS.map((g: Bucket) => pointsFor(g, actual));
-  await db.query(
+  const { rowCount } = await db.query(
     `update predictions set points = case bucket when '0-5' then $5::int when '6-10' then $6::int else $7::int end
      where match_id=$1 and game=$2 and innings=$3 and over_no=$4 and points is null`,
-    [MATCH, ball.game, ball.innings, ball.over, ...points]);
-  publish({ type: "leaderboard", innings: ball.innings, over: ball.over, runs, bucket: actual });
+    [MATCH, game, innings, over, ...points]);
+  if (rowCount) publish({ type: "leaderboard", innings, over, runs, bucket: actual });
+}
+
+// after a restart, score any over that finished but was not scored
+async function scoreMissed() {
+  const { rows } = await db.query("select distinct game, innings, over_no from predictions where match_id=$1 and points is null", [MATCH]);
+  for (const r of rows) await scoreOver(r.game, r.innings, r.over_no);
 }
 
 async function save(key: string, text: string) {
@@ -71,22 +97,21 @@ async function save(key: string, text: string) {
 }
 
 async function summarise(innings: number) {
-  const card = scorecard(gameBalls());
-  const inn = card.innings[innings - 1];
+  const inn = scorecard(gameBalls()).innings[innings - 1];
   const bat = Object.entries(inn.batters).sort((a, b) => b[1].runs - a[1].runs)[0];
   const bowl = Object.entries(inn.bowlers).sort((a, b) => b[1].wickets - a[1].wickets || a[1].runs - b[1].runs)[0];
   const over = Object.entries(inn.overRuns).sort((a, b) => b[1] - a[1])[0];
-  const highlights = [
-    `${bat[0]} top scored with ${bat[1].runs}.`,
-    `${bowl[0]} took ${bowl[1].wickets} for ${bowl[1].runs}.`,
-    `Over ${over[0]} was the biggest, with ${over[1]} runs.`,
-  ];
-  const facts = `Innings ${innings}: ${inn.runs}/${inn.wickets} in ${inn.overs} overs. ${highlights.join(" ")}`;
-  let intro = await llm("Write one short, lively sentence introducing this cricket innings. Use no digits.", facts);
-  if (!intro || /\d/.test(intro)) intro = "Innings over.";
-  const text = `${intro}\n${facts}`;
-  await save(`summary:${innings}`, text);
-  publish({ type: "summary", innings, text });
+  const facts = [
+    `${TEAMS[innings - 1]} ${inn.runs}/${inn.wickets} in ${inn.overs} overs.`,
+    `• ${bat[0]} top scored with ${bat[1].runs} from ${bat[1].balls}.`,
+    `• ${bowl[0]} took ${bowl[1].wickets} for ${bowl[1].runs}.`,
+    `• Over ${over[0]} was the biggest, with ${over[1]} runs.`,
+  ].join("\n");
+  let intro = await llm("Write one short, lively sentence introducing this cricket innings summary. Use no digits and add no facts.", facts);
+  if (!intro || /\d/.test(intro)) intro = `${TEAMS[innings - 1]}'s innings is complete.`;
+  await save(`summary:${innings}`, `${intro}\n${facts}`);
+  memo = null;
+  publish({ type: "summary", innings });
 }
 
 // One queue, so the timer and the admin endpoint can never create the same seq
@@ -96,6 +121,16 @@ export const nextBall = () => {
   queue = run.catch(() => {});
   return run;
 };
+
+// keeps this server's memory in step, whichever server bowled the ball
+function remember(msg: Message) {
+  if (msg.seq <= (history.at(-1)?.seq ?? 0)) return;
+  history.push(msg);
+  if (msg.index === 0) history = history.filter((b) => b.game > msg.game - KEEP_GAMES);
+  messages.push(msg);
+  messages = messages.filter((m) => m.game > msg.game - KEEP_GAMES);
+  memo = null;
+}
 
 async function bowl() {
   const last = history.at(-1);
@@ -110,36 +145,46 @@ async function bowl() {
     [MATCH, ball.seq, game, d.innings, d.over, d.ball, d.batter, d.bowler, d.runsBat, d.extras, d.extraType, d.wicket, d.playerOut, ball.commentary]);
   history.push(ball);
   const msg = toMessage(ball);
-  messages.push(msg);
+  history.pop();
+  remember(msg);
   publish(msg);
 
   // follow-up work must not stop the ball feed
-  scoreOver(ball).catch((e) => console.error("scoring:", e.message));
+  scoreOver(game, d.innings, d.over).catch((e) => console.error("scoring:", e.message));
   if (isInningsOver(gameBalls(), d.innings)) summarise(d.innings).catch((e) => console.error("summary:", e.message));
-  if (index === 0 && game > KEEP_GAMES) {
-    history = history.filter((b) => b.game > game - KEEP_GAMES);
-    messages = messages.filter((m) => m.game > game - KEEP_GAMES);
-    await db.query("delete from balls where match_id=$1 and game <= $2", [MATCH, game - KEEP_GAMES]);
-  }
+  if (d.wicket) notifyWicket(`${d.playerOut} is out ${d.wicket}. ${TEAMS[d.innings - 1]} ${msg.score.runs}/${msg.score.wickets}`).catch((e) => console.error("push:", e.message));
+  if (index === 0 && game > KEEP_GAMES) await db.query("delete from balls where match_id=$1 and game <= $2", [MATCH, game - KEEP_GAMES]);
   return msg;
 }
 
-// Commentary is written in batches, from ball data only, and never blocks the feed
+// Commentary is written in batches from ball data only, never blocking the feed.
+// Balls already on screen are updated as soon as their line arrives.
 async function fillCommentary() {
-  const todo = script.map((d, i) => ({ d, i })).filter(({ i }) => !cache.has(`ball:${i}`)).slice(0, 20);
+  if (!leader) return;
+  const position = gameBalls().length;
+  const missing = script.map((d, i) => ({ d, i })).filter(({ i }) => !cache.has(`ball:${i}`));
+  // balls about to be bowled come first
+  const todo = [...missing.filter((t) => t.i >= position), ...missing.filter((t) => t.i < position)].slice(0, 20);
   if (!todo.length) return;
   const out = await llm(
-    "You write cricket commentary. For each numbered ball reply with one line 'NUMBER|commentary', under 15 words. Use only the facts given. Do not write any digits in the commentary, and do not mention scores, fielders, shot direction or anything not given.",
+    "You write lively cricket commentary. For each numbered ball reply with one line 'NUMBER|commentary', under 15 words, keeping the player names. Use only the facts given. No digits. Do not mention scores, fielders, shot types or directions, or anything not given.",
     todo.map(({ d, i }) => `${i}: ${templateLine(d)}`).join("\n"),
     { model: "openai/gpt-oss-20b", timeoutMs: 20_000 });
   for (const line of out?.split("\n") ?? []) {
     const m = line.match(/^\s*(\d+)\s*\|\s*(.+)$/);
-    if (m && !/\d/.test(m[2]) && todo.some((t) => t.i === Number(m[1]))) await save(`ball:${m[1]}`, m[2].trim());
+    const item = m && todo.find((t) => t.i === Number(m[1]));
+    if (!m || !item || !isGroundedLine(m[2], item.d)) continue;
+    const text = m[2].trim();
+    await save(`ball:${item.i}`, text);
+    const shown = messages.find((x) => x.game === currentGame() && x.index === item.i);
+    if (shown) {
+      await db.query("update balls set commentary=$1 where match_id=$2 and seq=$3", [text, MATCH, shown.seq]);
+      publish({ type: "commentary", seq: shown.seq, text });
+    }
   }
 }
 
-export async function startMatch(send: (msg: object) => void) {
-  publish = send;
+async function load() {
   for (const r of (await db.query("select * from ai_cache")).rows) cache.set(r.key, r.text);
   const { rows } = await db.query("select * from balls where match_id=$1 order by seq", [MATCH]);
   history = rows.map((r) => ({
@@ -147,14 +192,39 @@ export async function startMatch(send: (msg: object) => void) {
     runsBat: r.runs_bat, extras: r.extras, extraType: r.extra_type, wicket: r.wicket_type, playerOut: r.player_out, commentary: r.commentary,
   }));
   messages = history.map(toMessage);
+  memo = null;
+}
+
+export async function startMatch(deliver: (matchId: string, msg: object) => void) {
+  bus = createBus(({ matchId, msg, from }: Envelope) => {
+    if (from !== instanceId) {
+      if (msg.type === "ball") remember(msg);
+      if (msg.type === "commentary") for (const m of messages) if (m.seq === msg.seq) { m.commentary = msg.text; m.ai = true; }
+      if (msg.type === "summary") db.query("select * from ai_cache where key like 'summary:%'").then((r) => { for (const x of r.rows) cache.set(x.key, x.text); memo = null; }).catch(() => {});
+      memo = null;
+    } else if (msg.type === "commentary") {
+      for (const m of messages) if (m.seq === msg.seq) { m.commentary = msg.text; m.ai = true; }
+      memo = null;
+    }
+    deliver(matchId, msg);
+  });
+  await load();
 
   const every = Number(process.env.BALL_MS) || 2500;
   const tick = async () => {
     const start = Date.now();
-    await nextBall().catch((e) => console.error("simulator:", e.message));
+    try {
+      const is = await bus.lead();
+      if (is && !leader) { await load(); await scoreMissed(); }
+      leader = is;
+      if (leader) await nextBall();
+    } catch (e) {
+      console.error("simulator:", (e as Error).message);
+      await load().catch(() => {}); // resync with the database after any failure
+    }
     setTimeout(tick, Math.max(0, every - (Date.now() - start)));
   };
-  tick();
+  await tick();
   const fill = () => fillCommentary().catch((e) => console.error("commentary:", e.message)).finally(() => setTimeout(fill, 45_000));
   fill();
 }
