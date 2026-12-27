@@ -4,7 +4,7 @@
 Browser ──HTTP──► Express API ──► Postgres
    ▲                  │
    └────WebSocket─────┤◄── simulator (one ball every 2.5 s)
-                      └──► LLM (Groq, then Gemini)
+                      └──► LLM (Groq)
 ```
 
 ## Reconnect and replay

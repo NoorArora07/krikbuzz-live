@@ -2,7 +2,7 @@
 
 Real-time cricket match centre with AI: live scoreboard, ball feed, run chart, predictions, leaderboard, moderated fan chat, "Ask the match" (text and voice), AI commentary and innings summaries, wicket alerts and an offline scorecard.
 
-**Stack:** React + Vite, Node + Express + ws (TypeScript), Postgres (Supabase), Groq with Gemini fallback, Render.
+**Stack:** React + Vite, Node + Express + ws (TypeScript), Postgres (Supabase), Groq, Render.
 
 ## Run locally
 1. `cp server/.env.example server/.env` and fill it in
