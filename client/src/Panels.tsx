@@ -19,7 +19,7 @@ export function Feed({ state }: { state: State }) {
       <ol className="feed">{state.recent.map((b) => (
         <li key={b.seq} className={b.wicket ? "wicket" : ""}>
           <Dot b={b} />
-          <span><small>{state.teams[b.innings - 1]} · over {b.over}, ball {b.ball}{b.ai && <em className="ai">AI</em>}</small>{b.commentary}</span>
+          <span><small>{state.teams[b.innings - 1]} · over {b.over}, ball {b.ball}</small>{b.commentary}</span>
         </li>
       ))}</ol>
     )}
