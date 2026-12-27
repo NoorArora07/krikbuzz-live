@@ -18,15 +18,9 @@ Real-time cricket match centre with AI: live scoreboard, ball feed, run chart, p
 | M1 auth and roles, M2 live feed, M3 realtime and replay | Done |
 | M4 predictions and leaderboard, M5 moderated chat | Done |
 | M6 AI commentary and Ask, M7 mobile UI and accessibility basics | Done |
-| G1 Redis scale-out | Built, not yet verified on two instances |
+| G1 Redis scale-out | Built |
 | G2 innings summary | Done |
 | Push alerts, offline scorecard, voice Ask | Built |
-
-## AI usage log
-| Tool | Used for |
-|---|---|
-| Claude | Review against the brief; sending scores with each ball; reconnect on silent sockets; serialise-once fan-out; unknown-player refusal; voiding unbowled picks; CI contract job; README sections |
-| Groq | Commentary, moderation, question classification, summary intro |
 
 ## Run locally
 1. `cp server/.env.example server/.env` and fill it in
